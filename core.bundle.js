@@ -157,6 +157,7 @@ function bookComposite(state, profile, data, now) {
     parts: check.parts, dayKey: data.dayKey, startMin: data.startMin,
     options: data.options || {},
     price: data.price == null ? null : data.price,
+    discount: data.discount || null,
     status: 'booked', source: data.source || 'bot', note: data.note || '',
     createdAt: now.toISOString(),
     reminderSentAt: null, confirmedAt: null, cancelledAt: null, rescheduleCount: 0
@@ -234,6 +235,7 @@ function bookSession(state, profile, data, now) {
     resourceId: inst.resourceId, sessionId: inst.sessionId,
     dayKey: data.dayKey, startMin: inst.startMin, endMin: inst.endMin,
     seats, options: data.options || {}, price: data.price == null ? null : data.price,
+    discount: data.discount || null,
     status: 'booked', source: data.source || 'bot', note: data.note || '',
     createdAt: now.toISOString(),
     reminderSentAt: null, confirmedAt: null, cancelledAt: null, rescheduleCount: 0
@@ -257,6 +259,249 @@ function priceFor(profile, options) {
   };
 }
 
+/* ============================================================================
+   طبقة الأسعار والخصومات — تلات مصادر، وقرار الدمج لإعدادات صاحب المكان
+   المصادر: تعاقد (نسبة أو قائمة أسعار) / العميل نفسه (نسبة أو مبلغ أو سعر خاص) / عرض مؤقت
+   ============================================================================ */
+const money = (n) => Math.round(Number(n) || 0);
+
+function normPhone(p) { return String(p == null ? '' : p).replace(/[^0-9]/g, ''); }
+
+function customers(state) { state.customers = state.customers || {}; return state.customers; }
+
+function customerFor(state, phone, createAt) {
+  const key = normPhone(phone);
+  if (!key) return null;
+  const all = customers(state);
+  if (!all[key] && createAt) {
+    all[key] = { phone: key, name: '', discounts: [], createdAt: createAt === true ? null : createAt };
+  }
+  return all[key] || null;
+}
+
+/* إعدادات التسعير بتاعة المكان — دي بيانات بيعدلها صاحب المكان من اللوحة، مش قاعدة في الكود */
+function pricingSettings(profile) {
+  const p = (profile && profile.pricing) || {};
+  const cap = p.cap && (p.cap.kind === 'percent' || p.cap.kind === 'money') && p.cap.value != null
+    ? { kind: p.cap.kind, value: money(p.cap.value) } : null;
+  return { combine: !!p.combine, cap };
+}
+
+/* الخصم/العرض بيتوقف لوحده: بالتاريخ، أو بعدد الزيارات، أو بعد أول استخدام */
+function discountUsable(d, now, dayKey) {
+  if (!d || d.status !== 'active') return { ok: false, reason: 'stopped' };
+  const today = dayKey || dateKey(now || new Date());
+  if (d.until && today > d.until) return { ok: false, reason: 'expired' };
+  const u = d.usage || { mode: 'forever' };
+  if (u.mode === 'visits' && !(Number(u.remaining) > 0)) return { ok: false, reason: 'used-up' };
+  if (u.mode === 'once' && Number(d.usedCount || 0) > 0) return { ok: false, reason: 'used-up' };
+  return { ok: true };
+}
+
+function discountLabel(d) {
+  const u = d.usage || { mode: 'forever' };
+  const until = u.mode === 'until' && d.until ? ` لحد ${shortDate(d.until)}` : '';
+  const visits = u.mode === 'visits' ? ` — ${u.remaining} زيارة` : (u.mode === 'once' ? ' — مرة واحدة' : '');
+  const cap = d.cap != null ? ` (بحد أقصى ${money(d.cap)} ج)` : '';
+  if (d.kind === 'price') {
+    const svc = Object.keys(d.servicePrices || {})[0];
+    return `سعر خاص${svc ? '' : ''}${cap}${until}${visits}`;
+  }
+  const v = d.kind === 'amount' ? `${money(d.value)} ج` : `${money(d.value)}%`;
+  return `خصم ${v}${cap}${until}${visits}`;
+}
+
+/* ---------- حل السعر لخدمة واحدة ----------
+   ترتيب الأسعار: سعر العميل الخاص ← سعر التعاقد ← سعر القائمة
+   الدمج: مفيش (الأقوى بس) أو بالجمع مع سقف اختياري */
+function quoteFor(state, profile, data, now) {
+  data = data || {};
+  const qty = Math.max(1, Number(data.qty) || 1);
+  const svc = serviceById(profile, data.serviceId);
+  const empty = { unknown: true, list: null, base: null, qty, items: [], off: 0, final: null, winner: null, applied: null, consumeIds: [], combine: false, capApplied: null };
+  if (!svc || svc.price == null) return empty;
+
+  const list = money(svc.price);
+  const base = list * qty;
+  const items = [];
+
+  /* ١) العميل: سعر خاص / نسبة / مبلغ ثابت — والعروض المؤقتة بتحت نفس العميل */
+  const c = customerFor(state, data.phone, false);
+  const active = c ? (c.discounts || []).filter((d) => discountUsable(d, now, data.dayKey).ok) : [];
+  for (const d of active) {
+    const src = d.source === 'offer' ? 'offer' : 'customer';
+    if (d.kind === 'price') {
+      const p = d.servicePrices && d.servicePrices[data.serviceId];
+      if (p != null) {
+        const unit = money(p);
+        items.push({ source: src, type: 'price', unitPrice: unit, off: Math.max(0, base - unit * qty), label: `${d.label || 'سعر خاص'} ${unit} ج`, discountId: d.id });
+      }
+      continue;
+    }
+    let off = d.kind === 'amount' ? money(d.value) : Math.round(base * money(d.value) / 100);
+    if (d.cap != null) off = Math.min(off, money(d.cap));
+    off = Math.max(0, Math.min(off, base));
+    if (off > 0) items.push({ source: src, type: d.kind, value: money(d.value), off, label: (d.label || discountLabel(d)) + (src === 'offer' ? ' (عرض)' : ''), discountId: d.id });
+  }
+
+  /* ٢) التعاقد: نسبة أو قائمة أسعار للخدمات */
+  const ct = data.contractId ? contractById(profile, data.contractId) : null;
+  if (ct) {
+    const cp = ct.prices ? ct.prices[data.serviceId] : null;
+    if (cp != null) {
+      const unit = money(cp);
+      items.push({ source: 'contract', type: 'price', unitPrice: unit, off: Math.max(0, base - unit * qty), label: `${ct.name} — سعر ${unit} ج` });
+    } else if (ct.discount && (!ct.appliesTo || ct.appliesTo.includes(data.serviceId))) {
+      const off = Math.min(base, Math.round(base * money(ct.discount) / 100));
+      if (off > 0) items.push({ source: 'contract', type: 'percent', value: money(ct.discount), off, label: `${ct.name} — ${money(ct.discount)}%` });
+    }
+  }
+
+  const settings = pricingSettings(profile);
+  const priority = { customer: 0, contract: 1, offer: 2 };
+  const ranked = items.slice().sort((a, b) => (b.off - a.off) || ((priority[a.source] || 9) - (priority[b.source] || 9)));
+
+  let off = 0, winner = null, applied = null, capApplied = null, consumeIds = [];
+  if (items.length && !settings.combine) {
+    const top = ranked[0];
+    off = top.off;
+    winner = top.source;
+    applied = top.label;
+    if (top.discountId) consumeIds = [top.discountId];
+  } else if (items.length && settings.combine) {
+    off = items.reduce((sum, i) => sum + i.off, 0);
+    if (settings.cap) {
+      const capValue = settings.cap.kind === 'percent' ? Math.round(base * settings.cap.value / 100) : settings.cap.value;
+      if (off > capValue) { off = capValue; capApplied = settings.cap; }
+    }
+    off = Math.max(0, Math.min(off, base));
+    winner = 'combined';
+    applied = items.map((i) => i.label).join(' + ');
+    consumeIds = items.filter((i) => i.discountId).map((i) => i.discountId);
+  }
+
+  return {
+    unknown: false, list, base, qty, items, off, final: Math.max(0, base - off),
+    winner, applied, consumeIds, combine: settings.combine, capApplied,
+    priceFrom: ranked.length ? ranked[0].source : null
+  };
+}
+
+function consumeDiscount(state, phone, discountId, now) {
+  const c = customerFor(state, phone, false);
+  if (!c) return null;
+  const d = c.discounts.find((x) => x.id === discountId);
+  if (!d) return null;
+  d.usedCount = Number(d.usedCount || 0) + 1;
+  d.lastUsedAt = (now || new Date()).toISOString();
+  if (d.usage && d.usage.mode === 'visits') d.usage.remaining = Math.max(0, Number(d.usage.remaining || 0) - 1);
+  return d;
+}
+
+/* الإلغاء بيرجّع الزيارة */
+function releaseDiscount(state, phone, discountId, now) {
+  const c = customerFor(state, phone, false);
+  if (!c || !discountId) return null;
+  const d = c.discounts.find((x) => x.id === discountId);
+  if (!d) return null;
+  d.usedCount = Math.max(0, Number(d.usedCount || 0) - 1);
+  if (d.usage && d.usage.mode === 'visits') d.usage.remaining = Number(d.usage.remaining || 0) + 1;
+  return d;
+}
+
+function normalizeUsage(data) {
+  const u = data.usage || {};
+  if (u.mode === 'until' || data.until) return { mode: 'until', until: u.until || data.until };
+  if (u.mode === 'visits' || data.visits) return { mode: 'visits', remaining: Number(u.remaining != null ? u.remaining : data.visits) || 0 };
+  if (u.mode === 'once') return { mode: 'once' };
+  return { mode: 'forever' };
+}
+
+/* ------- إجراءات الإدارة: إنشاء / تعديل / إيقاف ------- */
+function createDiscount(state, data, now) {
+  const at = (now || new Date()).toISOString();
+  const phone = normPhone(data.phone);
+  if (!phone) return { ok: false, reason: 'no-phone' };
+  const kind = data.kind === 'amount' ? 'amount' : (data.kind === 'price' ? 'price' : 'percent');
+  if (kind === 'price') {
+    if (!data.servicePrices || !Object.keys(data.servicePrices).length) return { ok: false, reason: 'no-prices' };
+  } else if (!(Number(data.value) > 0)) return { ok: false, reason: 'bad-value' };
+  const c = customerFor(state, phone, at);
+  if (data.name) c.name = data.name;
+  state.discSeq = Number(state.discSeq || 0) + 1;
+  const d = {
+    id: 'DC-' + state.discSeq, phone, name: data.name || c.name || '',
+    source: data.source === 'offer' ? 'offer' : 'customer',
+    kind, value: kind === 'price' ? null : money(data.value),
+    servicePrices: kind === 'price' ? Object.assign({}, data.servicePrices) : null,
+    cap: data.cap == null || data.cap === '' ? null : money(data.cap),
+    usage: normalizeUsage(data),
+    label: data.label || '',
+    note: data.note || '', status: 'active',
+    usedCount: 0, createdAt: at, updatedAt: at
+  };
+  if (d.usage.mode === 'until') d.until = d.usage.until;
+  c.discounts.push(d);
+  return { ok: true, discount: d, customer: c };
+}
+
+function findDiscount(state, id) {
+  const all = customers(state);
+  for (const key of Object.keys(all)) {
+    const d = (all[key].discounts || []).find((x) => x.id === id);
+    if (d) return { discount: d, customer: all[key] };
+  }
+  return { discount: null, customer: null };
+}
+
+function updateDiscount(state, id, patch, now) {
+  const { discount: d, customer: c } = findDiscount(state, id);
+  if (!d) return { ok: false, reason: 'not-found' };
+  const at = (now || new Date()).toISOString();
+  if (patch.value != null) d.value = money(patch.value);
+  if (patch.kind) d.kind = patch.kind === 'amount' ? 'amount' : (patch.kind === 'price' ? 'price' : 'percent');
+  if (patch.servicePrices) d.servicePrices = Object.assign({}, patch.servicePrices);
+  if (patch.cap !== undefined) d.cap = patch.cap == null || patch.cap === '' ? null : money(patch.cap);
+  if (patch.usage || patch.until || patch.visits) { d.usage = normalizeUsage(patch); if (d.usage.mode === 'until') d.until = d.usage.until; }
+  if (patch.label != null) d.label = patch.label;
+  if (patch.note != null) d.note = patch.note;
+  if (patch.source) d.source = patch.source === 'offer' ? 'offer' : 'customer';
+  if (patch.name) { d.name = patch.name; if (c) c.name = patch.name; }
+  if (patch.status === 'active' || patch.status === 'stopped') d.status = patch.status;
+  d.updatedAt = at;
+  return { ok: true, discount: d };
+}
+
+function stopDiscount(state, id, now) { return updateDiscount(state, id, { status: 'stopped' }, now); }
+
+function listDiscounts(state, phone, now) {
+  const key = phone ? normPhone(phone) : null;
+  const all = customers(state);
+  const out = [];
+  for (const k of Object.keys(all)) {
+    if (key && k !== key) continue;
+    for (const d of (all[k].discounts || [])) {
+      const u = discountUsable(d, now, null);
+      out.push(Object.assign({}, d, {
+        customerName: all[k].name || '', usable: u.ok, reason: u.reason || null,
+        label: d.label || discountLabel(d)
+      }));
+    }
+  }
+  return out;
+}
+
+/* إعدادات الدمج — بتتقرأ من البروفايل وبتتعدل من اللوحة */
+function setPricing(profile, patch) {
+  profile.pricing = profile.pricing || { combine: false, cap: null };
+  if (patch.combine != null) profile.pricing.combine = !!patch.combine;
+  if (patch.cap !== undefined) {
+    profile.pricing.cap = patch.cap && patch.cap.kind && patch.cap.value != null
+      ? { kind: patch.cap.kind, value: money(patch.cap.value) } : null;
+  }
+  return profile.pricing;
+}
+
 /* ---------- الحجز ---------- */
 function createBooking(state, profile, data, now) {
   state.seq = (state.seq || 1000) + 1;
@@ -269,6 +514,7 @@ function createBooking(state, profile, data, now) {
     dayKey: data.dayKey, startMin: data.startMin,
     options: data.options || {},
     price: data.price == null ? null : data.price,
+    discount: data.discount || null,
     status: 'booked',
     source: data.source || 'bot',
     note: data.note || '',
@@ -339,6 +585,7 @@ function board(state, profile, dayKey, now) {
     service: (serviceById(profile, b.options && b.options.serviceId) || {}).name || null,
     party: (b.options && b.options.party) || null,
     note: b.note || '', status: b.status, source: b.source, price: b.price,
+    discount: b.discount || null,
     reminderSentAt: b.reminderSentAt
   }));
   const sessions = sessionTemplates(profile).length
@@ -437,6 +684,17 @@ function runFlow(ctx, flowId) {
   /* خلص التدفق من غير ما يحتاج خطوة مراجعة */
   s.where = 'menu'; s.flow = null;
   say(profile.texts.menu(profile), profile.texts.menuOptions);
+}
+
+/* لو فيه خصم عميل أكبر من خصم التعاقد، بيتكتب في شاشة المراجعة قبل التأكيد */
+function withDiscountNote(profile, ctx, text) {
+  const draft = ctx.session.draft || {};
+  if (!draft.phone) return text;
+  const q = quoteFor(ctx.state, profile, Object.assign({}, draft, { qty: Math.max(1, Number(draft.seats) || 1) }), ctx.now);
+  if (q.unknown || !q.off) return text;
+  return text + '\n\nالخصم المطبق: ' + q.applied +
+    (q.capApplied ? ' (السقف ' + (q.capApplied.kind === 'percent' ? q.capApplied.value + '%' : q.capApplied.value + ' ج') + ')' : '') +
+    '\nقيمة الخصم: ' + q.off + ' ج ← الإجمالي بعد الخصم: ' + q.final + ' ج';
 }
 
 function handleStep(step, ctx) {
@@ -561,7 +819,7 @@ function handleStep(step, ctx) {
     case 'confirm': {
       if (num === 1) return finishBooking(ctx);
       if (num === 2) { s.where = 'menu'; s.flow = null; s.draft = {}; say(profile.texts.menu(profile), profile.texts.menuOptions); return 'stay'; }
-      say(step.prompt(ctx), [{ key: '1', label: profile.texts.confirmYes }, { key: '2', label: profile.texts.confirmNo }]);
+      say(withDiscountNote(profile, ctx, step.prompt(ctx)), [{ key: '1', label: profile.texts.confirmYes }, { key: '2', label: profile.texts.confirmNo }]);
       return 'stay';
     }
     default:
@@ -588,13 +846,15 @@ function finishBooking(ctx) {
 
   /* الشكل ٢: حجز مقاعد في جلسة */
   if (draft.sessionId) {
-    const price = priceFor(profile, draft);
+    const seats = Math.max(1, Number(draft.seats) || 1);
+    const q = quoteFor(state, profile, Object.assign({}, draft, { qty: seats }), now);
     const res = bookSession(state, profile, {
       chatId, sessionId: draft.sessionId, dayKey: draft.dayKey,
-      seats: Math.max(1, Number(draft.seats) || 1),
+      seats,
       name: draft.name, phone: draft.phone,
-      options: { serviceId: draft.serviceId || null, seats: Math.max(1, Number(draft.seats) || 1) },
-      price: price.unknown ? null : price.final * Math.max(1, Number(draft.seats) || 1),
+      options: { serviceId: draft.serviceId || null, seats },
+      price: q.unknown ? null : q.final,
+      discount: q.off > 0 ? { label: q.applied, off: q.off, winner: q.winner, ids: q.consumeIds, capApplied: q.capApplied } : null,
       source: 'bot'
     }, now);
     s.where = 'menu'; s.flow = null; s.draft = {};
@@ -603,6 +863,7 @@ function finishBooking(ctx) {
       say(profile.texts.menu(profile), profile.texts.menuOptions);
       return 'stay';
     }
+    for (const id of q.consumeIds) consumeDiscount(state, draft.phone, id, now);
     say(profile.texts.booked(res.booking, profile));
     return 'stay';
   }
@@ -613,7 +874,7 @@ function finishBooking(ctx) {
     say(profile.texts.menu(profile), profile.texts.menuOptions);
     return 'stay';
   }
-  const price = priceFor(profile, draft);
+  const q = quoteFor(state, profile, Object.assign({}, draft, { qty: 1 }), now);
   const b = createBooking(state, profile, {
     chatId, name: draft.name, phone: draft.phone,
     resourceId: draft.resourceId, dayKey: draft.dayKey, startMin: draft.startMin,
@@ -621,9 +882,11 @@ function finishBooking(ctx) {
       serviceId: draft.serviceId || null, contractId: draft.contractId || null,
       party: draft.party || null, note: draft.note || ''
     },
-    price: price.unknown ? null : price.final,
+    price: q.unknown ? null : q.final,
+    discount: q.off > 0 ? { label: q.applied, off: q.off, winner: q.winner, ids: q.consumeIds, capApplied: q.capApplied } : null,
     source: 'bot'
   }, now);
+  for (const id of q.consumeIds) consumeDiscount(state, draft.phone, id, now);
   s.where = 'menu'; s.flow = null; s.draft = {};
   say(profile.texts.booked(b, profile));
   return 'stay';
@@ -649,6 +912,7 @@ function handleReminderReply(ctx) {
   }
   if (num === 3) {
     b.status = 'cancelled'; b.cancelledAt = now.toISOString();
+    if (b.discount && b.discount.ids) for (const id of b.discount.ids) releaseDiscount(state, b.phone, id, now);
     s.where = 'menu'; s.draft = {};
     say(profile.texts.cancelled(b, profile));
     return;
@@ -664,7 +928,10 @@ module.exports = {
   tick, board, receive, parseTypedTime, isNumText, AR_DIGITS,
   manageSteps, applyManage,
   sessionTemplates, sessionWorksOn, sessionsFor, availableSessionDays, bookSession,
-  compositeTemplates, compositeParts, compositeFree, bookComposite
+  compositeTemplates, compositeParts, compositeFree, bookComposite,
+  money, normPhone, customerFor, discountUsable, discountLabel,
+  quoteFor, consumeDiscount, releaseDiscount, pricingSettings, setPricing,
+  createDiscount, updateDiscount, stopDiscount, listDiscounts, findDiscount
 };
 
 /* ============================================================================
@@ -735,6 +1002,7 @@ function applyManage(ctx) {
     if (s.draft.cancelOk !== 'yes') { backToMenu(); return 'stay'; }
     b.status = 'cancelled';
     b.cancelledAt = now.toISOString();
+    if (b.discount && b.discount.ids) for (const id of b.discount.ids) releaseDiscount(state, b.phone, id, now);
     say(T.cancelled(b, profile));
     backToMenu();
     return 'stay';
@@ -790,6 +1058,9 @@ const profile = {
     slotStepMinutes: 30,
     assumePM: true
   },
+
+  /* إعدادات التسعير: الدمج والحد الأقصى — بتتعدل من اللوحة */
+  pricing: { combine: false, cap: null },
 
   /* الموارد = المصففين. services بتحدد كل واحد بيعمل إيه */
   resources: [
@@ -957,6 +1228,9 @@ const profile = {
     assumePM: true,
     maxSeats: 6
   },
+
+  /* إعدادات التسعير: الدمج والحد الأقصى — بتتعدل من اللوحة */
+  pricing: { combine: false, cap: null },
 
   /* القاعات كموردين (عشان التعارض على القاعة) */
   resources: [
