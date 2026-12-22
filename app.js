@@ -72,6 +72,7 @@
     board: async function (day) {
       if (mode === 'server') {
         var r = await fetch('api/board?day=' + encodeURIComponent(day));
+        if (r.status === 401) { location.href = '/login'; return { board: { doctors: [], stats: { total: 0, confirmed: 0, waiting: 0, cancelled: 0, revenue: 0 }, days: [], upcoming: [], dayKey: day } }; }
         var j = await r.json();
         return j;
       }
@@ -405,6 +406,8 @@
       mode = 'local';
       localDb = loadLocal();
       setClock(localNow().toISOString());
+      var ll = document.getElementById('loginLink');
+      if (ll) ll.style.display = 'none';   /* نسخة ستاتيك: مفيش لوحة محمية */
     }
 
     var res = await API.thread();
