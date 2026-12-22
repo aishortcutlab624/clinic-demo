@@ -59,7 +59,7 @@
         var res = P.resources.filter(function (x) { return C.resourceWorksOn(P, x, d); });
         if (!res.length) continue;
         var svc = P.catalogs.services[i % P.catalogs.services.length];
-        var slots = C.slotsFor(st, P, res[0].id, key, null).filter(function (x) { return x.free; });
+        var slots = C.slotsFor(st, P, res[0].id, key, null).filter(function (x) { return !x.taken; });
         if (!slots.length) continue;
         var q1 = C.quoteFor(st, P, { serviceId: svc.id, phone: '01000000001' }, t);
         C.createBooking(st, P, {
@@ -68,10 +68,11 @@
           price: q1.unknown ? null : q1.final,
           discount: q1.off > 0 ? { label: q1.applied, off: q1.off, winner: q1.winner, ids: q1.consumeIds } : null
         }, t);
-        if (res[1] && slots[2]) {
+        var slots2 = res[1] ? C.slotsFor(st, P, res[1].id, key, null).filter(function (x) { return !x.taken; }) : [];
+        if (res[1] && slots2.length) {
           C.createBooking(st, P, {
             name: 'هالة منير', phone: '01000000002', resourceId: res[1].id, dayKey: key,
-            startMin: C.slotsFor(st, P, res[1].id, key, null).filter(function (x) { return x.free; })[0].startMin,
+            startMin: slots2[0].startMin,
             options: { serviceId: svc.id }, source: 'reception', price: C.priceFor(P, { serviceId: svc.id }).final
           }, t);
         }
