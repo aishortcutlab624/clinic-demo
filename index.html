@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>بوت حجز العيادة — ديمو</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-6"/><path d="M12 15c0-4 3-7 7-7 0 4-3 7-7 7z"/><path d="M12 15c0-3.5-2.5-6-6-6 0 3.5 2.5 6 6 6z"/></svg></div>
+      <div class="brand-text">
+        <h1 id="clinicName">عيادة النور للعلاج الطبيعي</h1>
+        <p class="sub">بوت حجز مواعيد على واتساب + لوحة للعيادة</p>
+      </div>
+    </div>
+    <nav class="tabs">
+      <a href="#chat" data-tab="chat" class="tab active">شات المريض</a>
+      <a href="#dashboard" data-tab="dashboard" class="tab">لوحة العيادة</a>
+    </nav>
+    <a class="btn ghost" href="restaurant.html#chat" style="text-decoration:none">ديمو المطعم</a>
+    <div class="demo-flag">ديمو — بيانات تجريبية</div>
+  </header>
+
+  <div class="demobar">
+    <div class="clock">
+      <span class="dot"></span>
+      <span>الساعة في الديمو: <b id="clockText">—</b></span>
+    </div>
+    <div class="demobar-actions">
+      <button class="btn ghost" id="btnAdvanceDay">قدّم الوقت يوم</button>
+      <button class="btn ghost" id="btnReminders">شغّل التذكيرات المستحقة</button>
+      <button class="btn ghost" id="btnReset">إعادة ضبط الديمو</button>
+    </div>
+  </div>
+
+  <main>
+    <!-- ============ شات المريض ============ -->
+    <section id="view-chat" class="view">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="phone-head">
+            <div class="avatar"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-6"/><path d="M12 15c0-4 3-7 7-7 0 4-3 7-7 7z"/><path d="M12 15c0-3.5-2.5-6-6-6 0 3.5 2.5 6 6 6z"/></svg></div>
+            <div class="phone-head-text">
+              <div class="phone-name" id="phoneClinicName">عيادة النور للعلاج الطبيعي</div>
+              <div class="phone-status"><span class="live-dot"></span> متصل — المساعد الآلي</div>
+            </div>
+            <div class="phone-menu">⋮</div>
+          </div>
+          <div class="chat-date">اليوم</div>
+          <div id="messages" class="messages"></div>
+          <div id="typing" class="typing hidden"><span></span><span></span><span></span></div>
+          <div id="quickReplies" class="quick"></div>
+          <form id="composer" class="composer" autocomplete="off">
+            <input id="input" type="text" placeholder="اكتب رسالتك…" />
+            <button type="submit" class="send" aria-label="إرسال">➤</button>
+          </form>
+        </div>
+      </div>
+
+      <aside class="side">
+        <h3>جرّب السيناريوهات دي</h3>
+        <ul class="scenario-list">
+          <li><b>حجز جديد:</b> اكتب <code>1</code> ← اختار تخصص ودكتور ويوم وميعاد ← الاسم والموبايل ← تأكيد. البوت يديك رقم حجز.</li>
+          <li><b>جهة متعاقدة:</b> في آخر خطوة اختار «نعم» ← شركة النيل، وشوف الخصم ٢٠٪ محسوب.</li>
+          <li><b>مش عارف تخصصه:</b> في اختيار التخصص اكتب <code>9</code> وهو يسأله سؤالين ويوجهه.</li>
+          <li><b>تأجيل أو إلغاء:</b> اكتب <code>2</code> ← اختار الموعد ← تأجيل أو إلغاء.</li>
+          <li><b>التأكيد قبل الميعاد:</b> دوس «قدّم الوقت يوم» فوق، والتذكير يوصله في الشات لوحده.</li>
+        </ul>
+        <div class="side-note">
+          <b>الأسعار والعنوان:</b> اكتب <code>3</code> أو <code>4</code> في أي وقت.
+        </div>
+
+        <h3 style="margin-top:20px">إيه اللي شغال فعلاً</h3>
+        <ul class="real-list">
+          <li>محرك محادثة حقيقي بيقرأ ويكتب في قاعدة بيانات المواعيد — مش سكريبت رسايل جاهزة.</li>
+          <li>منع التعارض: الميعاد اللي الاستقبال بيحجزه بيختفي من الشات فورًا، والعكس.</li>
+          <li>تذكير أوتوماتيك قبل الميعاد بـ٢٤ ساعة، وتأكيد أو تأجيل أو إلغاء من نفس الرسالة.</li>
+          <li>اللوحة والمواعيد بيقروا من نفس المصدر، فمفيش جدولين مختلفين.</li>
+        </ul>
+
+        <div class="side-note muted">
+          الأسماء والأرقام والعنوان في الديمو تجريبية. العيادة الحقيقية بتحط بياناتها في ملف الإعدادات (تخصصات، دكاترة، مواعيد، أسعار، تعاقدات) من غير ما نلمس كود.
+        </div>
+      </aside>
+    </section>
+
+    <!-- ============ لوحة العيادة ============ -->
+    <section id="view-dashboard" class="view hidden">
+      <div class="stats" id="stats"></div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <h2>جدول اليوم</h2>
+          <div class="day-pills" id="dayPills"></div>
+        </div>
+        <div class="doctors" id="doctors"></div>
+      </div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <h2>المواعيد الجاية</h2>
+          <span class="hint">تأكيد المريض بيتحدّث أوتوماتيك من الشات</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table" id="upcomingTable">
+            <thead>
+              <tr><th>رقم الحجز</th><th>المريض</th><th>الدكتور</th><th>الميعاد</th><th>الخدمة</th><th>الحالة</th><th>المصدر</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <h2>إعدادات العيادة (اللي بتتغير من غير كود)</h2>
+          <span class="hint">أي عيادة تانية = نفس الملف ببياناتها</span>
+        </div>
+        <div class="config-grid" id="configGrid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- مودال حجز من الاستقبال -->
+  <div class="modal hidden" id="modal">
+    <div class="modal-box">
+      <h3>حجز من الاستقبال</h3>
+      <p class="modal-sub" id="modalSlot"></p>
+      <label>اسم المريض<input id="mName" type="text" placeholder="مثال: أحمد علي" /></label>
+      <label>الموبايل<input id="mPhone" type="tel" placeholder="01xxxxxxxxx" /></label>
+      <label>الخدمة<select id="mService"></select></label>
+      <p class="modal-error hidden" id="modalError"></p>
+      <div class="modal-actions">
+        <button class="btn primary" id="mSave">احجز</button>
+        <button class="btn ghost" id="mCancel">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="engine/engine.js"></script>
+  <script src="engine/config.demo.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
