@@ -35,6 +35,9 @@
 
   function seed(st) {
     var t = now();
+    /* خصم عميل تجريبي + عرض مؤقت، عشان يبانوا في اللوحة والشات */
+    C.createDiscount(st, { phone: '01000000001', name: 'نورهان سمير', kind: 'percent', value: 15, cap: 100 }, t);
+    C.createDiscount(st, { phone: '01000000002', name: 'هالة منير', source: 'offer', kind: 'percent', value: 20, usage: { mode: 'visits', remaining: 2 } }, t);
     for (var i = 1; i <= 7; i++) {
       var d = C.addDays(t, i);
       var key = C.dateKey(d);
@@ -58,10 +61,12 @@
         var svc = P.catalogs.services[i % P.catalogs.services.length];
         var slots = C.slotsFor(st, P, res[0].id, key, null).filter(function (x) { return x.free; });
         if (!slots.length) continue;
+        var q1 = C.quoteFor(st, P, { serviceId: svc.id, phone: '01000000001' }, t);
         C.createBooking(st, P, {
           name: 'نورهان سمير', phone: '01000000001', resourceId: res[0].id, dayKey: key,
           startMin: slots[0].startMin, options: { serviceId: svc.id }, source: 'reception',
-          price: C.priceFor(P, { serviceId: svc.id }).final
+          price: q1.unknown ? null : q1.final,
+          discount: q1.off > 0 ? { label: q1.applied, off: q1.off, winner: q1.winner, ids: q1.consumeIds } : null
         }, t);
         if (res[1] && slots[2]) {
           C.createBooking(st, P, {
@@ -210,7 +215,8 @@
         '<td>' + esc(x.name) + '<br><span class="svc" style="font-size:11.5px;color:#6b7a77">' + esc(x.phone || '') + '</span></td>' +
         '<td>' + esc(x.resource) + '</td>' +
         '<td>' + esc(x.when) + '</td>' +
-        '<td>' + esc(x.service || (x.party ? x.party + ' فرد' : '—')) + '</td>' +
+        '<td>' + esc(x.service || (x.party ? x.party + ' فرد' : '—')) +
+          (x.discount ? '<br><span class="svc" style="font-size:11px;color:#0a7a63">' + esc(x.discount.label) + ' (−' + x.discount.off + ' ج)</span>' : '') + '</td>' +
         '<td><span class="badge ' + cls + '">' + label + '</span></td>' +
         '<td><span class="badge ' + (x.source === 'reception' ? 'reception' : 'bot') + '">' + (x.source === 'reception' ? 'استقبال' : 'بوت') + '</span></td>' +
         '<td>' + (x.status === 'booked' ? '<button type="button" class="btn small" data-confirm="' + x.id + '">تأكيد</button>' : '') + '</td></tr>';
@@ -238,6 +244,24 @@
       '<li>أقل مدة للحجز <span class="tag">' + P.business.leadMinutes + ' دقيقة</span></li>' +
       '</ul></div>');
     el('configGrid').innerHTML = blocks.join('');
+    renderDiscounts();
+  }
+
+  function renderDiscounts() {
+    var box = el('discountArea');
+    if (!box) return;
+    var list = C.listDiscounts(state, null, now());
+    var pr = C.pricingSettings(P);
+    var head = '<div class="side-note" style="margin-bottom:10px">الدمج: <b>' +
+      (pr.combine ? 'مفتوح' : 'مقفول — الأقوى بس') + '</b>' +
+      (pr.cap ? ' — السقف ' + (pr.cap.kind === 'percent' ? pr.cap.value + '%' : pr.cap.value + ' ج') : '') + '</div>';
+    if (!list.length) { box.innerHTML = head + '<div class="side-note muted">مفيش خصومات مسجلة</div>'; return; }
+    box.innerHTML = head + '<div class="table-wrap"><table class="table"><thead><tr><th>العميل</th><th>الموبايل</th><th>الخصم</th><th>الحالة</th></tr></thead><tbody>' +
+      list.map(function (d) {
+        return '<tr><td>' + esc(d.customerName || '—') + '</td><td class="mono">' + esc(d.phone) + '</td>' +
+          '<td>' + esc(d.label) + '</td>' +
+          '<td><span class="badge ' + (d.usable ? 'ok' : 'warn') + '">' + (d.usable ? 'شغال' : (d.reason === 'expired' ? 'انتهى' : (d.reason === 'used-up' ? 'خلص' : 'موقوف'))) + '</span></td></tr>';
+      }).join('') + '</tbody></table></div>';
   }
 
   /* ---------------- التابات والأزرار ---------------- */
