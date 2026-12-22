@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>صالون لمسة — ديمو حجز</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><path d="M20 4L8.5 15.5"/><path d="M20 20L8.5 8.5"/></svg></div>
+      <div class="brand-text">
+        <h1 id="bizName">صالون لمسة</h1>
+        <p class="sub">بوت حجز مواعيد على واتساب + لوحة للصالون</p>
+      </div>
+    </div>
+    <nav class="tabs">
+      <a href="#chat" data-tab="chat" class="tab active">شات العميلة</a>
+      <a href="#dashboard" data-tab="dashboard" class="tab">لوحة الصالون</a>
+    </nav>
+    <a class="btn ghost" href="index.html#chat" style="text-decoration:none">ديمو العيادة</a>
+    <a class="btn ghost" href="restaurant.html#chat" style="text-decoration:none">ديمو المطعم</a>
+    <a class="btn ghost" href="gym.html#chat" style="text-decoration:none">ديمو الجيم</a>
+    <div class="demo-flag">ديمو — بيانات تجريبية</div>
+  </header>
+
+  <div class="demobar">
+    <div class="clock">
+      <span class="dot"></span>
+      <span>الساعة في الديمو: <b id="clockText">—</b></span>
+    </div>
+    <div class="demobar-actions">
+      <button class="btn ghost" id="btnAdvanceDay">قدّم الوقت يوم</button>
+      <button class="btn ghost" id="btnReminders">شغّل التذكيرات المستحقة</button>
+      <button class="btn ghost" id="btnReset">إعادة ضبط الديمو</button>
+    </div>
+  </div>
+
+  <main>
+    <section id="view-chat" class="view">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="phone-head">
+            <div class="avatar"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><path d="M20 4L8.5 15.5"/><path d="M20 20L8.5 8.5"/></svg></div>
+            <div class="phone-head-text">
+              <div class="phone-name" id="phoneBizName">صالون لمسة</div>
+              <div class="phone-status"><span class="live-dot"></span> متصل — المساعد الآلي</div>
+            </div>
+            <div class="phone-menu">⋮</div>
+          </div>
+          <div class="chat-date">اليوم</div>
+          <div id="messages" class="messages"></div>
+          <div id="typing" class="typing hidden"><span></span><span></span><span></span></div>
+          <div id="quickReplies" class="quick"></div>
+          <form id="composer" class="composer" autocomplete="off">
+            <input id="input" type="text" placeholder="اكتب رسالتك…" />
+            <button type="submit" class="send" aria-label="إرسال">➤</button>
+          </form>
+        </div>
+      </div>
+
+      <aside class="side">
+        <h3>جرّب السيناريوهات دي</h3>
+        <ul class="scenario-list">
+          <li><b>حجز جديد:</b> اكتب <code>1</code> ← اختار الخدمة ← المصفف ← اليوم ← الميعاد ← الاسم والموبايل ← تأكيد.</li>
+          <li><b>باقة العروسة:</b> في آخر خطوة اختار «نعم» ← خصم ١٠٪ على الصبغة والبروتين والعناية.</li>
+          <li><b>خدمة مش عند المصفف:</b> اختار «صبغة» وشوف إنه بيعرض المصففين اللي بيعملوها بس.</li>
+          <li><b>تأجيل أو إلغاء:</b> اكتب <code>2</code> ← اختار الموعد ← تأجيل أو إلغاء.</li>
+          <li><b>التأكيد قبل الميعاد:</b> دوس «قدّم الوقت يوم» فوق، والتذكير يوصله في الشات لوحده.</li>
+        </ul>
+        <div class="side-note">
+          <b>الأسعار والعنوان:</b> اكتب <code>3</code> أو <code>4</code> في أي وقت.
+        </div>
+
+        <h3 style="margin-top:20px">إيه اللي شغال فعلاً</h3>
+        <ul class="real-list">
+          <li>محرك حجز حقيقي: الخدمة بتحدد المصففين المتاحين، والميعاد بيتقفل أول ما يتحجز.</li>
+          <li>منع التعارض: الموعد اللي الاستقبال بيحجزه بيختفي من الشات فورًا، والعكس.</li>
+          <li>تذكير أوتوماتيك قبل الميعاد، وتأكيد أو تأجيل أو إلغاء من نفس الرسالة.</li>
+          <li>نفس محرك العيادة بالحرف — الفرق ملف تعريف الصالون بس.</li>
+        </ul>
+
+        <div class="side-note muted">
+          الأسماء والأرقام والعنوان تجريبية. صاحب المكان بيحط بياناته في ملف التعريف (خدمات، أسعار، مواعيد، سعة) من غير ما نلمس كود.
+        </div>
+      </aside>
+    </section>
+
+    <section id="view-dashboard" class="view hidden">
+      <div class="stats" id="stats"></div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <h2>جدول المصففين</h2>
+          <div class="day-pills" id="dayPills"></div>
+        </div>
+        <div id="boardArea"></div>
+      </div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <h2>حجوزات اليوم</h2>
+          <span class="hint">أي حجز جديد من الشات بيظهر هنا فورًا</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table" id="listTable">
+            <thead>
+              <tr><th>رقم الحجز</th><th>العميل</th><th>المصفف</th><th>الميعاد</th><th>الخدمة</th><th>الحالة</th><th>المصدر</th><th></th></tr>
+            </thead>
+            <tbody id="listBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <h2>الإعدادات (اللي بتتغير من غير كود)</h2>
+          <span class="hint">نفس المحرك، ملف تعريف تاني</span>
+        </div>
+        <div class="config-grid" id="configGrid"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>window.BIZ_KEY = 'salon';</script>
+  <script src="core.bundle.js"></script>
+  <script src="biz.js"></script>
+</body>
+</html>
