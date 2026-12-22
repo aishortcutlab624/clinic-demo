@@ -502,6 +502,163 @@ function setPricing(profile, patch) {
   return profile.pricing;
 }
 
+/* ============================================================================
+   السياسة المالية وسياسة الإلغاء + بوابة الدفع كواجهة (adapter)
+   العربية: العربون بيتحدد لكل خدمة (مفيش / نسبة / مبلغ)، وبيتاخد أونلاين أو في المكان،
+   والإلغاء ليه نافذة مجانية وبعدها رسوم أو استرجاع جزئي أو مفيش.
+   ============================================================================ */
+function defaultPolicy() {
+  return {
+    deposit: { mode: 'none', value: 0 },
+    collect: 'clinic',
+    freeCancelHours: 24,
+    lateCancel: { mode: 'no-refund', value: 0 },
+    rescheduleCountsAsNew: false
+  };
+}
+
+/* سياسة الخدمة بتغلب سياسة البروفايل */
+function policyFor(profile, serviceId) {
+  const base = Object.assign(defaultPolicy(), profile.policy || {});
+  const svc = serviceById(profile, serviceId);
+  if (svc) {
+    if (svc.deposit) base.deposit = { mode: svc.deposit.mode || 'none', value: Number(svc.deposit.value) || 0 };
+    if (svc.collect) base.collect = svc.collect;
+    if (svc.freeCancelHours != null) base.freeCancelHours = Number(svc.freeCancelHours);
+    if (svc.lateCancel) base.lateCancel = Object.assign({}, svc.lateCancel);
+  }
+  return base;
+}
+
+function depositFor(profile, serviceId, base) {
+  const pol = policyFor(profile, serviceId);
+  const b = money(base);
+  if (pol.deposit.mode === 'percent') return Math.max(0, Math.min(b, Math.round(b * (Number(pol.deposit.value) || 0) / 100)));
+  if (pol.deposit.mode === 'fixed') return Math.max(0, Math.min(b, money(pol.deposit.value)));
+  return 0;
+}
+
+/* اللي العميل بيدفعه دلوقتي، واللي في المكان، وشرط الإلغاء — قبل التأكيد */
+function paymentPlan(state, profile, data, now) {
+  const q = quoteFor(state, profile, data, now);
+  const pol = policyFor(profile, data && data.serviceId);
+  const total = q.unknown ? null : q.final;
+  const deposit = total == null ? 0 : depositFor(profile, data && data.serviceId, total);
+  const online = pol.collect === 'online';
+  return {
+    total, deposit, collect: pol.collect,
+    payNow: online ? deposit : 0,
+    atClinic: total == null ? null : (online ? total - deposit : total),
+    freeCancelHours: pol.freeCancelHours,
+    lateCancel: pol.lateCancel,
+    quote: q, policy: pol
+  };
+}
+
+function moneyLine(n) { return money(n) + ' ج'; }
+
+/* نص واضح قبل التأكيد: بيدفع إيه دلوقتي، وإيه في المكان، ويخسر إيه لو ألغى متأخر */
+function paymentNote(plan) {
+  if (!plan || plan.total == null) return '';
+  const lines = [];
+  lines.push('الإجمالي: ' + moneyLine(plan.total));
+  if (plan.deposit > 0) {
+    if (plan.collect === 'online') {
+      lines.push('هتدفع دلوقتي (عربون أونلاين): ' + moneyLine(plan.payNow));
+      lines.push('وهتدفع في المكان: ' + moneyLine(plan.atClinic));
+    } else {
+      lines.push('العربون: ' + moneyLine(plan.deposit) + ' — بيتحصل في المكان');
+      lines.push('هتدفع في المكان: ' + moneyLine(plan.atClinic));
+    }
+  } else {
+    lines.push('مفيش عربون — الدفع في المكان: ' + moneyLine(plan.atClinic));
+  }
+  lines.push('إلغاء مجاني لحد ' + plan.freeCancelHours + ' ساعة قبل الميعاد');
+  const lc = plan.lateCancel || { mode: 'no-refund', value: 0 };
+  if (lc.mode === 'partial') lines.push('بعد كده: بيرجع ' + money(lc.value) + '% من المدفوع');
+  else if (lc.mode === 'fee') lines.push('بعد كده: رسوم ' + moneyLine(lc.value));
+  else lines.push('بعد كده: مفيش استرجاع');
+  return lines.join('\n');
+}
+
+/* ---------- بوابة الدفع: واجهة واحدة، وتنفيذ مبدئي (stub) ---------- */
+const paymentGateways = {
+  stub: {
+    name: 'stub',
+    charge({ amount, currency, bookingId }) {
+      return { ok: true, status: 'paid', ref: 'STUB-' + bookingId + '-' + amount, at: new Date().toISOString(), currency: currency || 'EGP' };
+    },
+    refund({ ref, amount, bookingId }) {
+      return { ok: true, status: 'refunded', ref: 'STUBR-' + bookingId + '-' + amount, at: new Date().toISOString(), originalRef: ref };
+    }
+  }
+};
+
+function gatewayByName(name) { return paymentGateways[name || 'stub'] || paymentGateways.stub; }
+
+function payDeposit(state, profile, booking, gateway, now) {
+  const g = gatewayByName(gateway);
+  const pay = booking.payment || {};
+  if (!pay.deposit || pay.deposit <= 0) return { ok: false, reason: 'no-deposit' };
+  const res = g.charge({ amount: pay.deposit, currency: 'EGP', bookingId: booking.id, name: booking.name, phone: booking.phone });
+  if (!res.ok) { booking.payment = Object.assign({}, pay, { status: 'failed' }); return { ok: false, reason: 'gateway-failed', raw: res }; }
+  booking.payment = Object.assign({}, pay, {
+    status: 'paid', paid: pay.deposit, ref: res.ref, paidAt: res.at, gateway: g.name, method: 'online'
+  });
+  return { ok: true, payment: booking.payment };
+}
+
+/* شرط الإلغاء لحظة معينة: مجاني ولا متأخر، وكام يرجع */
+function cancelTerms(profile, booking, now) {
+  const serviceId = booking.options && booking.options.serviceId;
+  const pol = policyFor(profile, serviceId);
+  const ref = (!pol.rescheduleCountsAsNew && booking.originalDayKey)
+    ? { dayKey: booking.originalDayKey, startMin: booking.originalStartMin }
+    : booking;
+  const hoursLeft = (bookingDate(ref).getTime() - now.getTime()) / 3600000;
+  const free = hoursLeft >= pol.freeCancelHours;
+  const paid = (booking.payment && booking.payment.paid) || 0;
+  const lc = pol.lateCancel || { mode: 'no-refund', value: 0 };
+  let refund = 0, fee = 0;
+  if (free) { refund = paid; fee = 0; }
+  else if (lc.mode === 'partial') { refund = Math.round(paid * (Number(lc.value) || 0) / 100); fee = paid - refund; }
+  else if (lc.mode === 'fee') { fee = Math.min(paid, money(lc.value)); refund = Math.max(0, paid - fee); }
+  else { refund = 0; fee = paid; }
+  return {
+    free, hoursLeft: Math.round(hoursLeft * 10) / 10, window: pol.freeCancelHours,
+    paid, refund, fee, mode: lc.mode, collect: pol.collect,
+    note: free ? 'إلغاء داخل النافذة المجانية — المدفوع بيرجع كامل'
+      : (lc.mode === 'partial' ? `إلغاء متأخر — بيرجع ${money(lc.value)}% من المدفوع`
+        : (lc.mode === 'fee' ? `إلغاء متأخر — رسوم ${money(fee)} ج` : 'إلغاء متأخر — مفيش استرجاع'))
+  };
+}
+
+/* بيتنادى وقت أي إلغاء: بيحسب ويسجل الاسترجاع (وبيرجّع الفلوس لو مدفوعة أونلاين) */
+function settleCancellation(state, profile, booking, now, gateway) {
+  const terms = cancelTerms(profile, booking, now);
+  const pay = booking.payment || null;
+  const rec = {
+    at: (now || new Date()).toISOString(),
+    free: terms.free, window: terms.window, hoursLeft: terms.hoursLeft,
+    paid: terms.paid, refund: 0, fee: terms.fee, mode: terms.mode, note: terms.note, status: 'recorded'
+  };
+  if (pay && pay.paid > 0) {
+    if (terms.refund > 0) {
+      const g = gatewayByName(gateway || pay.gateway);
+      const res = g.refund({ ref: pay.ref, amount: terms.refund, bookingId: booking.id });
+      rec.refund = terms.refund;
+      rec.refundRef = res.ref;
+      rec.status = res.ok ? (terms.refund >= pay.paid ? 'refunded' : 'partial-refund') : 'refund-failed';
+      if (res.ok) booking.payment = Object.assign({}, pay, { status: rec.status, refunded: terms.refund, refundedAt: rec.at, refundRef: res.ref });
+    } else {
+      rec.status = 'no-refund';
+      booking.payment = Object.assign({}, pay, { status: 'no-refund', refunded: 0, refundedAt: rec.at });
+    }
+  }
+  booking.cancellation = rec;
+  return rec;
+}
+
 /* ---------- الحجز ---------- */
 function createBooking(state, profile, data, now) {
   state.seq = (state.seq || 1000) + 1;
@@ -572,7 +729,12 @@ function board(state, profile, dayKey, now) {
     waiting: dayBookings.filter((b) => b.status === 'booked').length,
     cancelled: state.bookings.filter((b) => b.dayKey === dayKey && b.status === 'cancelled').length,
     value: dayBookings.reduce((s, b) => s + (b.price || 0), 0),
-    parties: dayBookings.reduce((s, b) => s + ((b.options && b.options.party) || 1), 0)
+    parties: dayBookings.reduce((s, b) => s + ((b.options && b.options.party) || 1), 0),
+    collected: dayBookings.reduce((s, b) => s + ((b.payment && b.payment.paid) || 0), 0),
+    dueAtClinic: dayBookings.reduce((s, b) => s + (b.payment && b.payment.collect === 'clinic' && b.payment.deposit > 0 ? b.payment.deposit : 0), 0),
+    refunded: state.bookings
+      .filter((b) => b.dayKey === dayKey && b.cancellation && b.cancellation.at)
+      .reduce((s, b) => s + (b.cancellation.refund || 0), 0)
   };
   const days = [];
   for (let i = 0; i < 7; i++) {
@@ -586,6 +748,8 @@ function board(state, profile, dayKey, now) {
     party: (b.options && b.options.party) || null,
     note: b.note || '', status: b.status, source: b.source, price: b.price,
     discount: b.discount || null,
+    payment: b.payment || null,
+    cancellation: b.cancellation || null,
     reminderSentAt: b.reminderSentAt
   }));
   const sessions = sessionTemplates(profile).length
@@ -690,11 +854,18 @@ function runFlow(ctx, flowId) {
 function withDiscountNote(profile, ctx, text) {
   const draft = ctx.session.draft || {};
   if (!draft.phone) return text;
-  const q = quoteFor(ctx.state, profile, Object.assign({}, draft, { qty: Math.max(1, Number(draft.seats) || 1) }), ctx.now);
-  if (q.unknown || !q.off) return text;
-  return text + '\n\nالخصم المطبق: ' + q.applied +
-    (q.capApplied ? ' (السقف ' + (q.capApplied.kind === 'percent' ? q.capApplied.value + '%' : q.capApplied.value + ' ج') + ')' : '') +
-    '\nقيمة الخصم: ' + q.off + ' ج ← الإجمالي بعد الخصم: ' + q.final + ' ج';
+  const qty = Math.max(1, Number(draft.seats) || 1);
+  const q = quoteFor(ctx.state, profile, Object.assign({}, draft, { qty }), ctx.now);
+  let out = text;
+  if (draft.phone && !q.unknown && q.off) {
+    out += '\n\nالخصم المطبق: ' + q.applied +
+      (q.capApplied ? ' (السقف ' + (q.capApplied.kind === 'percent' ? q.capApplied.value + '%' : q.capApplied.value + ' ج') + ')' : '') +
+      '\nقيمة الخصم: ' + q.off + ' ج ← الإجمالي بعد الخصم: ' + q.final + ' ج';
+  }
+  const plan = paymentPlan(ctx.state, profile, Object.assign({}, draft, { qty }), ctx.now);
+  const note = paymentNote(plan);
+  if (note) out += '\n\n' + note;
+  return out;
 }
 
 function handleStep(step, ctx) {
@@ -857,6 +1028,15 @@ function finishBooking(ctx) {
       discount: q.off > 0 ? { label: q.applied, off: q.off, winner: q.winner, ids: q.consumeIds, capApplied: q.capApplied } : null,
       source: 'bot'
     }, now);
+    if (res.ok) {
+      const plan2 = paymentPlan(state, profile, Object.assign({}, draft, { qty: seats }), now);
+      res.booking.payment = {
+        deposit: plan2.deposit, collect: plan2.collect, currency: 'EGP',
+        status: plan2.deposit > 0 ? (plan2.collect === 'online' ? 'pending' : 'due-at-clinic') : 'none',
+        paid: 0, due: plan2.total
+      };
+      if (plan2.deposit > 0 && plan2.collect === 'online') payDeposit(state, profile, res.booking, null, now);
+    }
     s.where = 'menu'; s.flow = null; s.draft = {};
     if (!res.ok) {
       say(res.reason === 'full' ? profile.texts.sessionFull(profile, res.remaining) : profile.texts.slotTaken(profile));
@@ -875,6 +1055,7 @@ function finishBooking(ctx) {
     return 'stay';
   }
   const q = quoteFor(state, profile, Object.assign({}, draft, { qty: 1 }), now);
+  const plan = paymentPlan(state, profile, Object.assign({}, draft, { qty: 1 }), now);
   const b = createBooking(state, profile, {
     chatId, name: draft.name, phone: draft.phone,
     resourceId: draft.resourceId, dayKey: draft.dayKey, startMin: draft.startMin,
@@ -886,6 +1067,12 @@ function finishBooking(ctx) {
     discount: q.off > 0 ? { label: q.applied, off: q.off, winner: q.winner, ids: q.consumeIds, capApplied: q.capApplied } : null,
     source: 'bot'
   }, now);
+  b.payment = {
+    deposit: plan.deposit, collect: plan.collect, currency: 'EGP',
+    status: plan.deposit > 0 ? (plan.collect === 'online' ? 'pending' : 'due-at-clinic') : 'none',
+    paid: 0, due: plan.total
+  };
+  if (plan.deposit > 0 && plan.collect === 'online') payDeposit(state, profile, b, null, now);
   for (const id of q.consumeIds) consumeDiscount(state, draft.phone, id, now);
   s.where = 'menu'; s.flow = null; s.draft = {};
   say(profile.texts.booked(b, profile));
@@ -913,6 +1100,7 @@ function handleReminderReply(ctx) {
   if (num === 3) {
     b.status = 'cancelled'; b.cancelledAt = now.toISOString();
     if (b.discount && b.discount.ids) for (const id of b.discount.ids) releaseDiscount(state, b.phone, id, now);
+    settleCancellation(state, profile, b, now, null);
     s.where = 'menu'; s.draft = {};
     say(profile.texts.cancelled(b, profile));
     return;
@@ -931,7 +1119,9 @@ module.exports = {
   compositeTemplates, compositeParts, compositeFree, bookComposite,
   money, normPhone, customerFor, discountUsable, discountLabel,
   quoteFor, consumeDiscount, releaseDiscount, pricingSettings, setPricing,
-  createDiscount, updateDiscount, stopDiscount, listDiscounts, findDiscount
+  createDiscount, updateDiscount, stopDiscount, listDiscounts, findDiscount,
+  defaultPolicy, policyFor, depositFor, paymentPlan, paymentNote, cancelTerms,
+  settleCancellation, payDeposit, paymentGateways, gatewayByName
 };
 
 /* ============================================================================
@@ -1003,6 +1193,7 @@ function applyManage(ctx) {
     b.status = 'cancelled';
     b.cancelledAt = now.toISOString();
     if (b.discount && b.discount.ids) for (const id of b.discount.ids) releaseDiscount(state, b.phone, id, now);
+    settleCancellation(state, profile, b, now, null);
     say(T.cancelled(b, profile));
     backToMenu();
     return 'stay';
@@ -1013,8 +1204,10 @@ function applyManage(ctx) {
       backToMenu();
       return 'stay';
     }
+    if (!b.originalDayKey) { b.originalDayKey = b.dayKey; b.originalStartMin = b.startMin; }
     b.dayKey = s.draft.newDayKey;
     b.startMin = s.draft.newStartMin;
+    b.scheduleChangedAt = now.toISOString();
     b.status = 'booked';
     b.reminderSentAt = null;
     b.confirmedAt = null;
@@ -1061,6 +1254,13 @@ const profile = {
 
   /* إعدادات التسعير: الدمج والحد الأقصى — بتتعدل من اللوحة */
   pricing: { combine: false, cap: null },
+  policy: {
+    deposit: { mode: 'percent', value: 30 },
+    collect: 'online',
+    freeCancelHours: 12,
+    lateCancel: { mode: 'partial', value: 50 },
+    rescheduleCountsAsNew: false
+  },
 
   /* الموارد = المصففين. services بتحدد كل واحد بيعمل إيه */
   resources: [
@@ -1231,6 +1431,13 @@ const profile = {
 
   /* إعدادات التسعير: الدمج والحد الأقصى — بتتعدل من اللوحة */
   pricing: { combine: false, cap: null },
+  policy: {
+    deposit: { mode: 'fixed', value: 30 },
+    collect: 'clinic',
+    freeCancelHours: 6,
+    lateCancel: { mode: 'fee', value: 20 },
+    rescheduleCountsAsNew: true
+  },
 
   /* القاعات كموردين (عشان التعارض على القاعة) */
   resources: [

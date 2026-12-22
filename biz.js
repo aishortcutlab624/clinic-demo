@@ -163,6 +163,8 @@
     } else {
       cards.push(['قيمة اليوم', (st.value || 0) + ' ج', '']);
     }
+    cards.push(['محصل اليوم', (st.collected || 0) + ' ج', 'ok']);
+    cards.push(['مرتجع', (st.refunded || 0) + ' ج', st.refunded ? 'bad' : '']);
     el('stats').innerHTML = cards.map(function (c) {
       return '<div class="stat"><div class="label">' + c[0] + '</div><div class="value ' + c[2] + '">' + c[1] + '</div></div>';
     }).join('');
@@ -220,9 +222,36 @@
           (x.discount ? '<br><span class="svc" style="font-size:11px;color:#0a7a63">' + esc(x.discount.label) + ' (−' + x.discount.off + ' ج)</span>' : '') + '</td>' +
         '<td><span class="badge ' + cls + '">' + label + '</span></td>' +
         '<td><span class="badge ' + (x.source === 'reception' ? 'reception' : 'bot') + '">' + (x.source === 'reception' ? 'استقبال' : 'بوت') + '</span></td>' +
+        '<td>' + paymentCell(x) + '</td>' +
         '<td>' + (x.status === 'booked' ? '<button type="button" class="btn small" data-confirm="' + x.id + '">تأكيد</button>' : '') + '</td></tr>';
     }).join('');
     el('listBody').innerHTML = rows || '<tr><td colspan="8" style="text-align:center;color:#6b7a77">مفيش حجوزات في اليوم ده</td></tr>';
+  }
+
+  function paymentCell(x) {
+    var p = x.payment;
+    if (!p) return '<span class="svc" style="font-size:11px;color:#6b7a77">—</span>';
+    if (p.status === 'paid') return '<span class="badge ok">عربون مدفوع ' + p.paid + ' ج</span>';
+    if (p.status === 'due-at-clinic') return '<span class="badge warn">عربون في المكان ' + p.deposit + ' ج</span>';
+    if (p.status === 'refunded' || p.status === 'partial-refund') return '<span class="badge bad">مرتجع ' + (p.refunded || 0) + ' ج</span>';
+    if (p.status === 'no-refund') return '<span class="badge bad">إلغاء متأخر</span>';
+    if (p.status === 'none') return '<span class="svc" style="font-size:11px;color:#6b7a77">بدون عربون</span>';
+    return '<span class="badge warn">' + esc(p.status) + '</span>';
+  }
+
+  function renderPayments(b) {
+    var box = el('paymentsArea');
+    if (!box) return;
+    var rows = state.bookings.filter(function (x) { return x.payment && x.payment.status !== 'none'; }).slice(-12).reverse();
+    if (!rows.length) { box.innerHTML = '<div class="side-note muted">مفيش مدفوعات في الديمو ده</div>'; return; }
+    box.innerHTML = '<div class="table-wrap"><table class="table"><thead><tr><th>الحجز</th><th>العميل</th><th>العربون</th><th>الحالة</th><th>الاسترجاع</th></tr></thead><tbody>' +
+      rows.map(function (x) {
+        var c = x.cancellation;
+        return '<tr><td class="mono">' + esc(x.id) + '</td><td>' + esc(x.name) + '</td>' +
+          '<td>' + (x.payment.deposit || 0) + ' ج</td>' +
+          '<td>' + paymentCell(x) + '</td>' +
+          '<td>' + (c ? ((c.refund ? c.refund + ' ج' : 'مفيش') + '<br><span class="svc" style="font-size:11px;color:#6b7a77">' + esc(c.note) + '</span>') : '—') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
   }
 
   function renderConfig() {
@@ -246,6 +275,7 @@
       '</ul></div>');
     el('configGrid').innerHTML = blocks.join('');
     renderDiscounts();
+    renderPayments(b);
   }
 
   function renderDiscounts() {
